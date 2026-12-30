@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  body{margin:0;height:100vh;display:flex;flex-direction:column;font-family:sans-serif;background:#dfe6ec;color:#14232f}
+  #view{flex:1;min-height:0;touch-action:none}
+  #panel{background:#fff;padding:8px;display:flex;flex-wrap:wrap;gap:6px;max-height:42vh;overflow:auto}
+  button,label.btn{border:1px solid #9aabb8;background:#f4f7f9;border-radius:6px;padding:10px 12px;font-size:14px}
+  button.on{background:#1565a8;color:#fff}
+  input[type=number]{width:64px;padding:8px}
+  .row{display:flex;gap:6px;align-items:center;width:100%;flex-wrap:wrap}
+  /* tablet layout: tools on the side */
+  @media (min-width:700px){body{flex-direction:row}#panel{order:-1;width:260px;max-height:none;align-content:flex-start}}
+</style>
+</head>
+<body>
+<div id="view"></div>
+<div id="panel">
+  <div class="row"><button onclick="add('box')">Box</button><button onclick="add('cyl')">Cylinder</button><button onclick="add('sphere')">Sphere</button><button onclick="add('cone')">Cone</button></div>
+  <div class="row"><button id="sk" onclick="sketch()">Draw 2D</button><button onclick="extrude()">Extrude</button><input id="h" type="number" value="20"> mm</div>
+  <div class="row">Size <input id="sx" type="number"><input id="sy" type="number"><input id="sz" type="number"></div>
+  <div class="row">Move <input id="px" type="number"><input id="py" type="number"><input id="pz" type="number"></div>
+  <div class="row">Turn <input id="rx" type="number"><input id="ry" type="number"><input id="rz" type="number"></div>
+  <div class="row"><button onclick="apply()">Apply</button><button onclick="del()">Delete</button><button onclick="undo()">Undo</button><button onclick="fit()">Reset view</button></div>
+  <div class="row"><label class="btn">Open<input type="file" id="file" hidden></label><button onclick="saveProject()">Save</button><button onclick="saveSTL()">Export STL</button></div>
+</div>
+<script src="three.min.js"></script>
+<script src="OrbitControls.js"></script>
+<script src="STLLoader.js"></script>
+<script src="STLExporter.js"></script>
+<script>
+const T=THREE, el=id=>document.getElementById(id), view=el('view');
+const scene=new T.Scene(), parts=new T.Group(); scene.add(parts);
+const cam=new T.PerspectiveCamera(45,1,0.1,100000); cam.up.set(0,0,1);
+const ren=new T.WebGLRenderer({antialias:true,alpha:true}); ren.setPixelRatio(devicePixelRatio); view.appendChild(ren.domElement);
+const orbit=new T.OrbitControls(cam,ren.domElement);
+const grid=new T.GridHelper(400,40); grid.rotation.x=Math.PI/2; scene.add(grid, new T.AxesHelper(60));
+scene.add(new T.HemisphereLight(0xffffff,0x445566,1));
+let sel=null, history=[], pts=null, line=null;
+
+function fit(){cam.position.set(150,-150,120);orbit.target.set(0,0,0);orbit.update()}
+new ResizeObserver(()=>{const w=view.clientWidth,h=view.clientHeight;ren.setSize(w,h);cam.aspect=w/h;cam.updateProjectionMatrix()}).observe(view);
+fit(); ren.setAnimationLoop(()=>ren.render(scene,cam));
+
+function mesh(g){g.computeVertexNormals();return new T.Mesh(g,new T.MeshStandardMaterial({color:0x8aa4b8,side:T.DoubleSide}))}
+function snapshot(){return JSON.stringify(parts.children.map(m=>({v:Array.from(m.geometry.attributes.position.array),p:m.position.toArray(),r:[m.rotation.x,m.rotation.y,m.rotation.z],s:m.scale.toArray()})))}
+function remember(){history.push(snapshot());if(history.length>30)history.shift()}
+function restore(json){select(null);parts.clear();for(const d of JSON.parse(json)){const g=new T.BufferGeometry();g.setAttribute('position',new T.Float32BufferAttribute(d.v,3));const m=mesh(g);m.position.fromArray(d.p);m.rotation.set(...d.r);m.scale.fromArray(d.s);parts.add(m)}}
+function undo(){if(history.length)restore(history.pop())}
+
+function place(g){ // centre the shape on its own origin, keep its location
+  g=g.index?g.toNonIndexed():g; g.computeBoundingBox();
+  const c=g.boundingBox.getCenter(new T.Vector3()); g.translate(-c.x,-c.y,-c.z);
+  remember(); const m=mesh(g); m.position.copy(c); parts.add(m); select(m);
+}
+function add(k){
+  const g=k=='box'?new T.BoxGeometry(30,30,30):k=='sphere'?new T.SphereGeometry(18,48,32):
+    new T.CylinderGeometry(k=='cone'?0:15,15,30,64).rotateX(Math.PI/2);
+  place(g.translate(0,0,k=='sphere'?18:15));
+}
+const base=m=>{m.geometry.computeBoundingBox();return m.geometry.boundingBox.getSize(new T.Vector3())};
+function select(m){
+  if(sel)sel.material.color.set(0x8aa4b8); sel=m;
+  if(!m)return; m.material.color.set(0xf0a030);
+  const b=base(m);
+  ['x','y','z'].forEach(a=>{el('s'+a).value=+(b[a]*m.scale[a]).toFixed(2);el('p'+a).value=+m.position[a].toFixed(2);el('r'+a).value=+T.MathUtils.radToDeg(m.rotation[a]).toFixed(1)});
+}
+function apply(){
+  if(!sel)return; remember(); const b=base(sel);
+  ['x','y','z'].forEach(a=>{const s=+el('s'+a).value;if(s>0&&b[a])sel.scale[a]=s/b[a];sel.position[a]=+el('p'+a).value;sel.rotation[a]=T.MathUtils.degToRad(+el('r'+a).value)});
+}
+function del(){if(sel){remember();parts.remove(sel);sel=null}}
+
+function sketch(){
+  if(line)scene.remove(line); line=null; pts=pts?null:[];
+  el('sk').classList.toggle('on',!!pts); orbit.enableRotate=!pts;
+  if(pts){select(null);cam.position.set(0,-0.01,300);orbit.target.set(0,0,0);orbit.update()}else fit();
+}
+function extrude(){
+  const h=+el('h').value; if(!pts||pts.length<3||!(h>0))return alert('Tap Draw 2D, mark at least 3 corners, then Extrude.');
+  const g=new T.ExtrudeGeometry(new T.Shape(pts.map(p=>new T.Vector2(p.x,p.y))),{depth:h,bevelEnabled:false});
+  sketch(); place(g);
+}
+
+const ray=new T.Raycaster(); let down;
+ren.domElement.addEventListener('pointerdown',e=>down=[e.clientX,e.clientY]);
+ren.domElement.addEventListener('pointerup',e=>{
+  if(!down||Math.hypot(e.clientX-down[0],e.clientY-down[1])>8)return;
+  const r=ren.domElement.getBoundingClientRect();
+  ray.setFromCamera({x:(e.clientX-r.left)/r.width*2-1,y:-(e.clientY-r.top)/r.height*2+1},cam);
+  if(!pts){const hit=ray.intersectObjects(parts.children)[0];return select(hit?hit.object:null)}
+  const p=ray.ray.intersectPlane(new T.Plane(new T.Vector3(0,0,1),0),new T.Vector3()); if(!p)return;
+  p.x=Math.round(p.x/5)*5; p.y=Math.round(p.y/5)*5; pts.push(p); // snap to 5 mm
+  if(line)scene.remove(line);
+  line=new T.Line(new T.BufferGeometry().setFromPoints(pts),new T.LineBasicMaterial({color:0x1565a8}));scene.add(line);
+});
+
+function save(name,text){window.Android?Android.save(name,text):alert('Saving works in the installed app.')}
+function saveProject(){save('model-'+Date.now()+'.json',snapshot())}
+function saveSTL(){parts.updateMatrixWorld(true);save('model-'+Date.now()+'.stl',new T.STLExporter().parse(parts))}
+el('file').onchange=async e=>{
+  const f=e.target.files[0]; if(!f)return;
+  try{
+    if(/\.stl$/i.test(f.name))place(new T.STLLoader().parse(await f.arrayBuffer()));
+    else{const text=await f.text();JSON.parse(text);remember();restore(text)}
+  }catch(err){alert('Could not open this file. Use an .stl file or a saved .json project.')}
+  e.target.value='';
+};
+</script>
+</body>
+</html>
